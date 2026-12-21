@@ -1,7 +1,7 @@
 import Foundation
 
-/// Mutable endpoints. They are read when a new game page/socket session starts,
-/// not compiled into the IPA. The baseline game files are never edited here.
+/// JEER uses the owner's built-in server preset. The optional legacy mode
+/// still reads its own saved endpoints. Baseline game files are not edited.
 struct LoginEndpoint: Equatable {
     let host: String
     let port: UInt16
@@ -10,26 +10,39 @@ struct LoginEndpoint: Equatable {
 
 enum RuntimeServerSettings {
     static let cloudModeKey = "independent.runtime.jeerCloudMode.v1"
-    static var isCloudMode: Bool { UserDefaults.standard.bool(forKey: cloudModeKey) }
+    static let defaultCloudMode = true
+    static var isCloudMode: Bool {
+        #if RESOURCE_UPDATE_TEST
+        return false
+        #else
+        return (UserDefaults.standard.object(forKey: cloudModeKey) as? Bool) ?? defaultCloudMode
+        #endif
+    }
+    static let jeerHost = "1.13.195.4"
+    static let jeerLogin = LoginEndpoint(host: jeerHost, port: 22973)
+    static let jeerResourceAddress = "http://" + jeerHost + ":41520/"
     static let jeerGamePort: UInt16 = 28610
     static var cloudReady: Bool { isLoginConfigured && resourceBaseURL != nil }
     static let loginKey = "independent.runtime.loginEndpoint.v1"
     static let resourceKey = "independent.runtime.resourceBaseURL.v1"
-    // Real server addresses are never bundled. This loopback sentinel cannot
-    // be used for gameplay: canStartGame rejects unset configuration.
+    // The legacy mode still rejects unset configuration.
     private static let unconfiguredSentinel = LoginEndpoint(host: "127.0.0.1", port: 1)
 
-    static var configuredLogin: LoginEndpoint? {
+    static var storedLogin: LoginEndpoint? {
         parseLogin(UserDefaults.standard.string(forKey: loginKey) ?? "")
     }
+    static var configuredLogin: LoginEndpoint? { isCloudMode ? jeerLogin : storedLogin }
     static var isLoginConfigured: Bool { configuredLogin != nil }
     static var login: LoginEndpoint { configuredLogin ?? unconfiguredSentinel }
 
     /// nil means no online fallback. The resource address must be explicitly
     /// configured; a URL observed in the Windows installer is not proof it is live.
-    static var resourceBaseURL: URL? {
+    static var storedResourceBaseURL: URL? {
         guard let raw = UserDefaults.standard.string(forKey: resourceKey) else { return nil }
         return validateResourceURL(raw)
+    }
+    static var resourceBaseURL: URL? {
+        isCloudMode ? validateResourceURL(jeerResourceAddress) : storedResourceBaseURL
     }
 
     static func parseLogin(_ input: String) -> LoginEndpoint? {
