@@ -23,6 +23,7 @@ final class ResourceHotUpdater {
 
     static let maxAssetBytes: Int64 = 80 * 1_048_576
     private static let rootFolderName = "ResourceHotCache"
+    private let cloudMode: Bool
     private let endpoint: URL
     let cacheRoot: URL
     private let session: URLSession
@@ -39,9 +40,10 @@ final class ResourceHotUpdater {
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     }
 
-    init?(gameRoot: URL, revision: String?) {
+    init?(gameRoot: URL, revision: String?, cloudMode: Bool = false) {
         guard let endpoint = RuntimeServerSettings.resourceBaseURL else { return nil }
         self.endpoint = endpoint
+        self.cloudMode = cloudMode
         let safeRevision = (revision ?? "unknown").filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
         let revisionFolder = safeRevision.isEmpty ? "unknown" : String(safeRevision.prefix(72))
         let appSupport = Self.supportDirectory()
@@ -87,6 +89,13 @@ final class ResourceHotUpdater {
         return ["resource", "module", "config", "dll", "login", "assets", "ext", "flash", "images", "nono"].contains(String(parts[0]).lowercased())
     }
 
+    // Cloud boot requires a small, explicit set of top-level assets.
+    // The old local-package allowlist remains unchanged.
+    func allowsResource(_ relative: String) -> Bool {
+        if Self.isAllowedResource(relative) { return true }
+        return cloudMode && ["Client.swf", "version.swf", "base.version", "core.version", "crossdomain.xml"].contains(relative)
+    }
+
     /// A downloaded update generation is read only after an atomic activation.
     func activeOverlayRoot(for relative: String) -> URL? {
         guard let active = activatedOverlay, active.files.contains(relative) else { return nil }
@@ -103,7 +112,7 @@ final class ResourceHotUpdater {
     }
 
     func cachedFile(_ relative: String) -> URL? {
-        guard Self.isAllowedResource(relative) else { return nil }
+        guard allowsResource(relative) else { return nil }
         let file = lazyCacheRoot.appendingPathComponent(relative)
         guard file.standardizedFileURL.path.hasPrefix(lazyCacheRoot.standardizedFileURL.path + "/"),
               (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
@@ -111,7 +120,7 @@ final class ResourceHotUpdater {
     }
 
     func fetch(_ relative: String, completion: @escaping (Result<URL, Error>) -> Void) {
-        guard Self.isAllowedResource(relative) else { completion(.failure(DownloadFailure.invalidPath)); return }
+        guard allowsResource(relative) else { completion(.failure(DownloadFailure.invalidPath)); return }
         if let cached = cachedFile(relative) { completion(.success(cached)); return }
         lock.lock()
         if pending[relative] != nil {
@@ -149,9 +158,16 @@ final class ResourceHotUpdater {
                 guard n > 0, n <= Self.maxAssetBytes else { throw DownloadFailure.tooLarge }
                 if relative.lowercased().hasSuffix(".swf") {
                     let handle = try FileHandle(forReadingFrom: temporary)
-                    let signature = try handle.read(upToCount: 3) ?? Data()
+                    let sample = try handle.read(upToCount: 6) ?? Data()
                     try? handle.close()
-                    guard ["CWS", "FWS", "ZWS"].contains(String(data: signature, encoding: .ascii) ?? "") else {
+                    let signature = String(data: Data(sample.prefix(3)), encoding: .ascii) ?? ""
+                    let bytes = Array(sample)
+                    // version.swf is sometimes a PVM container, not a SWF movie.
+                    let validPVM = self.cloudMode && relative == "version.swf" && bytes.count == 6
+                        && Int(bytes[4]) * 256 + Int(bytes[5]) <= 2048
+                        && Int64(6 + (Int(bytes[4]) * 256 + Int(bytes[5])) * 24) <= n
+                        && !["<ht", "<!D", "<?x", "<HT"].contains(signature)
+                    guard ["CWS", "FWS", "ZWS"].contains(signature) || validPVM else {
                         throw DownloadFailure.invalidAsset
                     }
                 }
