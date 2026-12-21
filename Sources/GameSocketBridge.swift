@@ -485,9 +485,18 @@ final class GameSocketBridge {
                     if countOffset + 4 <= cursor + packetSize {
                         let count = Int(uint32BE(bytes, countOffset))
                         LaunchDiagnostics.log("[1.11服务器列表] CMD\(cmd)，条目数=\(count)，结果=\(result)，包长度=\(packetSize)")
-                        // Latest 2026111703 Login.swf ServerInfo is 62 bytes:
-                        // OnlineID(4) UserCnt(4) IP(16) Port(2) Friends(4) Name(32).
-                        let entryLength = 62
+                        // JEER v2.0.5 build105ForEndpoint emits a 50-byte body:
+                        // 12-byte prefix + 38-byte entry. Its first 26 bytes
+                        // match the legacy 62-byte entry (ID, count, IPv4, port).
+                        // Preserve the rest of the packet verbatim.
+                        let payloadBytes = cursor + packetSize - firstServer
+                        let isJEER = RuntimeServerSettings.isCloudMode && count > 0 &&
+                            count <= GameSocketBridge.maxServerChannels &&
+                            payloadBytes == count * 38
+                        let entryLength = isJEER ? 38 : 62
+                        if isJEER {
+                            LaunchDiagnostics.log("[JEER选服] 已识别38字节服务器列表格式")
+                        }
                         if result == 0 && count > 0 &&
                             count <= GameSocketBridge.maxServerChannels &&
                             firstServer + count * entryLength <= cursor + packetSize {
@@ -518,7 +527,7 @@ final class GameSocketBridge {
                                 }
                             }
                         } else {
-                            LaunchDiagnostics.log("[1.11服务器列表] 数据长度或频道数与62字节结构不符，未做映射")
+                            LaunchDiagnostics.log("[1.11服务器列表] 数据长度或频道数与当前支持的服务器列表结构不符，未做映射")
                         }
                     }
                 } else if downstreamCount <= 4 {
