@@ -799,7 +799,7 @@ final class LauncherModel: ObservableObject {
     func refreshMobilePatchMode() {
         patchSummary = MobilePatchManager.activeSummary
         patchStatus = RuntimeServerSettings.isCloudMode
-            ? "JEER 云端补丁独立保存；仅支持资源文件，不覆盖旧版或 JEER 核心。"
+            ? "JEER 云端补丁独立保存；支持资源与 JeerCore 测试覆盖，异常可撤销。"
             : "可导入或撤销手机适配补丁，不修改原美化包。"
     }
 
@@ -1226,7 +1226,7 @@ enum MobilePatchManager {
         guard let m = manifest(in: active(cloudMode: cloudMode)), m.format == "shiguang-mobile-patch-v1" else {
             return "未安装手机适配补丁"
         }
-        let unlockedCore = m.files.contains("dll/SGCore.swf") &&
+        let unlockedCore = m.files.contains(cloudMode ? "dll/JeerCore.swf" : "dll/SGCore.swf") &&
             (m.targetRevision == nil || m.targetRevision == "") && m.originalSHA256 == nil
         return "\(m.name) · v\(m.version) · 覆盖 \(m.files.count) 个资源" +
             (unlockedCore ? " · 跨版本核心补丁（需自行验证兼容性）" : "")
@@ -1238,7 +1238,7 @@ enum MobilePatchManager {
     /// This cannot guarantee future SGCore ABI compatibility: an unlocked
     /// core overlay may need replacement after a game resource update.
     private static func mismatchedCore(_ m: MobilePatchManifest, gameRoot: URL) -> String? {
-        let originals = m.files.filter { $0 == "dll/SGCore.swf" }
+        let originals = m.files.filter { $0 == "dll/SGCore.swf" || $0 == "dll/JeerCore.swf" }
         guard !originals.isEmpty else { return nil }
         guard let hashes = m.originalSHA256 else { return nil }
         let base = gameRoot.resolvingSymlinksInPath()
@@ -1260,10 +1260,10 @@ enum MobilePatchManager {
     }
 
     static func activeRoot(currentRevision: String?, gameRoot: URL, cloudMode: Bool = false) -> URL? {
-        let active = active(cloudMode: cloudMode)
+        let active = Self.active(cloudMode: cloudMode)
         guard let m = manifest(in: active), m.format == "shiguang-mobile-patch-v1",
               !m.files.isEmpty else { return nil }
-        if cloudMode && (!m.files.allSatisfy({ $0.hasPrefix("resource/") && permitted($0) }) ||
+        if cloudMode && (!m.files.allSatisfy({ permitted($0, cloudMode: true) }) ||
                          !(m.originalSHA256?.isEmpty ?? true)) { return nil }
         if let expected = m.targetRevision, !expected.isEmpty,
            expected != currentRevision { return nil }
@@ -1277,14 +1277,15 @@ enum MobilePatchManager {
     // Resource overlays preserve the v1 whitelist. v1.08 Build130 also permits
     // exactly one named core SWF, including revision-independent patches;
     // never permit arbitrary DLLs, login, configs, HTML, JS or engines.
-    static func permitted(_ path: String) -> Bool {
+    static func permitted(_ path: String, cloudMode: Bool = false) -> Bool {
         guard path.count <= 240, !path.hasPrefix("/"),
               !path.contains("\\"), !path.contains("%"),
               !path.unicodeScalars.contains(where: { $0.value < 32 }) else { return false }
         let components = path.split(separator: "/", omittingEmptySubsequences: false)
         guard components.count >= 2,
               !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return false }
-        if path == "dll/SGCore.swf" { return true }
+        if path == "dll/SGCore.swf" { return !cloudMode }
+        if path == "dll/JeerCore.swf" { return cloudMode }
         guard path.hasPrefix("resource/") else { return false }
         let ext = (path as NSString).pathExtension.lowercased()
         return ["swf", "png", "jpg", "jpeg", "gif", "webp", "xml", "json", "mp3"].contains(ext)
@@ -1292,7 +1293,7 @@ enum MobilePatchManager {
 
     static func install(_ source: URL, currentRevision: String?, gameRoot: URL, cloudMode: Bool = false) throws -> String {
         let fm = FileManager.default
-        let folder = folder(cloudMode: cloudMode)
+        let folder = Self.folder(cloudMode: cloudMode)
         let active = folder.appendingPathComponent("active", isDirectory: true)
         let backup = folder.appendingPathComponent("previous", isDirectory: true)
         guard ["sgpatch", "zip"].contains(source.pathExtension.lowercased()) else {
@@ -1329,13 +1330,13 @@ enum MobilePatchManager {
                 throw MobilePatchError.unsafePath(name)
             }
             if entry.type == .directory {
-                guard bare == "resource" || bare.hasPrefix("resource/") else {
+                guard bare == "resource" || bare.hasPrefix("resource/") || bare == "dll" else {
                     throw MobilePatchError.unsafePath(name)
                 }
                 continue
             }
             guard entry.type == .file else { throw MobilePatchError.unsafePath(name) }
-            guard name == "mobile-patch.json" || permitted(name) else {
+            guard name == "mobile-patch.json" || permitted(name, cloudMode: cloudMode) else {
                 throw MobilePatchError.unsafePath(name)
             }
             guard filePaths.insert(name).inserted,
@@ -1363,16 +1364,16 @@ enum MobilePatchManager {
             throw MobilePatchError.incompatible(target)
         }
         guard !m.files.isEmpty else { throw MobilePatchError.noAssets }
-        if cloudMode && (!m.files.allSatisfy({ $0.hasPrefix("resource/") && permitted($0) }) ||
+        if cloudMode && (!m.files.allSatisfy({ permitted($0, cloudMode: true) }) ||
                          !(m.originalSHA256?.isEmpty ?? true)) {
-            throw MobilePatchError.incompatible("JEER 云端仅支持无原文件哈希绑定的 resource/ 补丁；请使用 JEER 专用资源测试补丁")
+            throw MobilePatchError.incompatible("JEER 云端仅支持无原文件哈希绑定的 resource/ 和 dll/JeerCore.swf 测试补丁")
         }
         if let mismatch = mismatchedCore(m, gameRoot: gameRoot) {
             throw MobilePatchError.coreMismatch(mismatch)
         }
         let listed = Set(m.files)
         guard listed.count == m.files.count, listed == filePaths.subtracting(["mobile-patch.json"]),
-              m.files.allSatisfy({ permitted($0) }) else {
+              m.files.allSatisfy({ permitted($0, cloudMode: cloudMode) }) else {
             throw MobilePatchError.invalidManifest
         }
         for path in m.files {
@@ -1383,7 +1384,7 @@ enum MobilePatchManager {
                 throw MobilePatchError.invalidFile(path)
             }
             // Reject malformed core SWF archives even for revision-independent patches.
-            if path == "dll/SGCore.swf" {
+            if path == "dll/SGCore.swf" || path == "dll/JeerCore.swf" {
                 guard (values.fileSize ?? 0) >= 64 else { throw MobilePatchError.invalidFile(path) }
                 let handle = try FileHandle(forReadingFrom: file)
                 defer { try? handle.close() }
@@ -1403,7 +1404,7 @@ enum MobilePatchManager {
             throw error
         }
         if hasOld { try? fm.removeItem(at: backup) }
-        if m.files.contains("dll/SGCore.swf") && m.targetRevision == nil && m.originalSHA256 == nil {
+        if m.files.contains(cloudMode ? "dll/JeerCore.swf" : "dll/SGCore.swf") && m.targetRevision == nil && m.originalSHA256 == nil {
             LaunchDiagnostics.log("[手机补丁] 通用核心覆盖：未绑定资源修订或原核心 SHA-256；如资源包升级后异常，请撤销补丁")
         }
         LaunchDiagnostics.log("[手机补丁] 已原子启用 \(m.name) v\(m.version)，\(m.files.count) 个资源；原 Game 文件未修改")
@@ -1412,7 +1413,7 @@ enum MobilePatchManager {
 
     static func clear(cloudMode: Bool = false) throws {
         let fm = FileManager.default
-        let active = active(cloudMode: cloudMode)
+        let active = Self.active(cloudMode: cloudMode)
         if fm.fileExists(atPath: active.path) { try fm.removeItem(at: active) }
         LaunchDiagnostics.log("[手机补丁] 已撤销覆盖层，原 Game 资源未修改")
     }
