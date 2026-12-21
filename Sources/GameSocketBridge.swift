@@ -493,16 +493,17 @@ final class GameSocketBridge {
                         let isJEER = RuntimeServerSettings.isCloudMode && count > 0 &&
                             count <= GameSocketBridge.maxServerChannels &&
                             payloadBytes == count * 38
-                        let entryLength = isJEER ? 38 : 62
+                        let entryLength = 62 // Original server-list entry size.
+                        let selectedEntryLength = isJEER ? 38 : entryLength
                         if isJEER {
                             LaunchDiagnostics.log("[JEER选服] 已识别38字节服务器列表格式")
                         }
                         if result == 0 && count > 0 &&
                             count <= GameSocketBridge.maxServerChannels &&
-                            firstServer + count * entryLength <= cursor + packetSize {
+                            firstServer + count * selectedEntryLength <= cursor + packetSize {
                             let virtualHost = Array(GameSocketBridge.serverHost.utf8)
                             for channelIndex in 0..<count {
-                                let entry = firstServer + channelIndex * entryLength
+                                let entry = firstServer + channelIndex * selectedEntryLength
                                 let onlineID = uint32BE(bytes, entry)
                                 let hostBytes = bytes[(entry + 8)..<(entry + 24)]
                                 let host = String(decoding: hostBytes.prefix(while: { $0 != 0 }), as: UTF8.self)
