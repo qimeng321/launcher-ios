@@ -458,7 +458,7 @@ final class GameServer {
             } else {
                 // Version-checked remote overlays outrank older mobile patches,
                 // to avoid silently reverting a newly released game core.
-                if cloudMode, relative.hasPrefix("resource/"), MobilePatchManager.permitted(relative),
+                if cloudMode, MobilePatchManager.permitted(relative, cloudMode: true),
                    let patch = mobilePatchRoot, safeFile(relative, below: patch) != nil {
                     LaunchDiagnostics.log("[JEER手机补丁] 覆盖云端资源：\(relative)")
                     serve(relative: relative, below: patch, headOnly: headOnly,
@@ -471,7 +471,7 @@ final class GameServer {
                           safeFile(relative, below: root) != nil {
                     serve(relative: relative, below: root, headOnly: headOnly,
                           rangeHeader: rangeHeader, ifNoneMatch: ifNoneMatch, connection: connection)
-                } else if MobilePatchManager.permitted(relative),
+                } else if MobilePatchManager.permitted(relative, cloudMode: cloudMode),
                    let patch = mobilePatchRoot,
                    safeFile(relative, below: patch) != nil {
                     LaunchDiagnostics.log("[手机补丁] 覆盖游戏资源：\(relative)")
