@@ -1277,12 +1277,6 @@ final class GameServer {
           });
           window.ShiguangControls={toggleFPS:function(){setFps(!fpsActive);},
             toggleKeyboard:toggleKeyboard,
-            sendNativeText:function(text){
-              if(!player || typeof text!=="string" || text.length>256)return false;
-              for(var char of text){gameKey(char,"");}
-              report("原生输入：已尝试转发字符（不记录内容）");
-              return true;
-            },
             enableMouse:function(){
               if(inputShown)setDockVisible(false,"启用虚拟鼠标");
               if(touchControls)touchControls.enableMouse();
