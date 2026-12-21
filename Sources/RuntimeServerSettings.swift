@@ -9,6 +9,10 @@ struct LoginEndpoint: Equatable {
 }
 
 enum RuntimeServerSettings {
+    static let cloudModeKey = "independent.runtime.jeerCloudMode.v1"
+    static var isCloudMode: Bool { UserDefaults.standard.bool(forKey: cloudModeKey) }
+    static let jeerGamePort: UInt16 = 28610
+    static var cloudReady: Bool { isLoginConfigured && resourceBaseURL != nil }
     static let loginKey = "independent.runtime.loginEndpoint.v1"
     static let resourceKey = "independent.runtime.resourceBaseURL.v1"
     // Real server addresses are never bundled. This loopback sentinel cannot
