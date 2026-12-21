@@ -229,8 +229,8 @@ final class GameServer {
         // 1.2 beta: snapshot patch overlay for this game session only.
         // Do NOT alter the original Application Support/Game files.
         let installedRevision = LaunchDiagnostics.coreRevision(root: self.root, entry: "Client.swf")
-        self.mobilePatchRoot = packagedWebApp && !cloudMode
-            ? MobilePatchManager.activeRoot(currentRevision: installedRevision, gameRoot: self.root)
+        self.mobilePatchRoot = packagedWebApp
+            ? MobilePatchManager.activeRoot(currentRevision: cloudMode ? nil : installedRevision, gameRoot: self.root, cloudMode: cloudMode)
             : nil
         if let patch = self.mobilePatchRoot {
             LaunchDiagnostics.log("[手机补丁] 启动游戏时启用覆盖层：\(patch.lastPathComponent)；核心版本=\(installedRevision ?? "未知")")
@@ -458,7 +458,12 @@ final class GameServer {
             } else {
                 // Version-checked remote overlays outrank older mobile patches,
                 // to avoid silently reverting a newly released game core.
-                if let updated = hotUpdater?.activeOverlayRoot(for: relative),
+                if cloudMode, MobilePatchManager.permitted(relative, cloudMode: true),
+                   let patch = mobilePatchRoot, safeFile(relative, below: patch) != nil {
+                    LaunchDiagnostics.log("[JEER手机补丁] 覆盖云端资源：\(relative)")
+                    serve(relative: relative, below: patch, headOnly: headOnly,
+                          rangeHeader: rangeHeader, ifNoneMatch: ifNoneMatch, connection: connection)
+                } else if let updated = hotUpdater?.activeOverlayRoot(for: relative),
                    safeFile(relative, below: updated) != nil {
                     serve(relative: relative, below: updated, headOnly: headOnly,
                           rangeHeader: rangeHeader, ifNoneMatch: ifNoneMatch, connection: connection)
@@ -466,7 +471,7 @@ final class GameServer {
                           safeFile(relative, below: root) != nil {
                     serve(relative: relative, below: root, headOnly: headOnly,
                           rangeHeader: rangeHeader, ifNoneMatch: ifNoneMatch, connection: connection)
-                } else if MobilePatchManager.permitted(relative),
+                } else if MobilePatchManager.permitted(relative, cloudMode: cloudMode),
                    let patch = mobilePatchRoot,
                    safeFile(relative, below: patch) != nil {
                     LaunchDiagnostics.log("[手机补丁] 覆盖游戏资源：\(relative)")

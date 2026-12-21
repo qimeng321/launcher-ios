@@ -157,7 +157,7 @@ struct LauncherView: View {
     @State private var showingPatchClearConfirmation = false
     @State private var showingGame = false
     @AppStorage(RuntimeServerSettings.cloudModeKey) private var cloudMode = RuntimeServerSettings.defaultCloudMode
-    private var canLaunch: Bool { cloudMode ? RuntimeServerSettings.cloudReady && !launcher.isImporting && !launcher.isClearing && !launcher.deltaBusy : launcher.canStartGame }
+    private var canLaunch: Bool { !launcher.patchBusy && (cloudMode ? RuntimeServerSettings.cloudReady && !launcher.isImporting && !launcher.isClearing && !launcher.deltaBusy : launcher.canStartGame) }
     @AppStorage(GameQualityPreset.defaultsKey) private var qualityPreset = GameQualityPreset.saving.rawValue
     @AppStorage(GameFrameCapPreset.defaultsKey) private var frameCapPreset = GameFrameCapPreset.fps30.rawValue
     @AppStorage("independent.compatibilityMode103") private var compatibilityMode = false
@@ -192,6 +192,8 @@ struct LauncherView: View {
                         frameCapPicker
                         compatibilityPicker
                         Toggle("JEER 云端模式（免导入）", isOn: $cloudMode)
+                            .disabled(launcher.patchBusy)
+                            .onChange(of: cloudMode) { _ in launcher.refreshMobilePatchMode() }
                             .padding(12)
                             .background(.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
                         if cloudMode {
@@ -650,7 +652,7 @@ struct LauncherView: View {
                         .padding(.vertical, 11)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!launcher.canStartGame || launcher.patchBusy)
+                .disabled(!launcher.canImportMobilePatch)
                 Button {
                     showingPatchClearConfirmation = true
                 } label: {
@@ -661,7 +663,7 @@ struct LauncherView: View {
                 .buttonStyle(.bordered)
                 .disabled(launcher.patchSummary == "未安装手机适配补丁" || launcher.patchBusy)
             }
-            Text("支持 .sgpatch / .zip；允许 resource/ 与 dll/SGCore.swf。通用核心补丁不锁资源版本，但新版资源可能不兼容；异常时可撤销。导入后重新进入游戏生效。")
+            Text(cloudMode ? "JEER 模式无需底包；支持 resource/ 与 dll/JeerCore.swf 测试补丁。核心兼容性需实测，异常可撤销。退出游戏重新进入生效。" : "支持 .sgpatch / .zip；允许 resource/ 与 dll/SGCore.swf。通用核心补丁不锁资源版本，但新版资源可能不兼容；异常时可撤销。导入后重新进入游戏生效。")
                 .font(.system(size: 11))
                 .foregroundStyle(subtleInk)
                 .fixedSize(horizontal: false, vertical: true)
