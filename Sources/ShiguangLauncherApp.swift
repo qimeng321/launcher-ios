@@ -827,6 +827,11 @@ struct LauncherView: View {
     }
 }
 
+private struct NativeGameInput {
+    let id = UUID()
+    let text: String
+}
+
 struct GameView: View {
     let root: URL
     let entry: String
@@ -841,6 +846,11 @@ struct GameView: View {
     @State private var toolMenuGeneration = 0
     @State private var controlGeneration = 0
     @State private var controlAction = ""
+    @State private var showingNativeInput = false
+    @State private var nativeText = ""
+    @State private var nativePassword = false
+    @State private var nativeSubmit = false
+    @State private var nativePayload: NativeGameInput?
     @State private var virtualMouseEnabled = false
     @State private var fpsEnabled = false
     // Saved across WebView reloads; off by default for normal click speed.
@@ -859,6 +869,7 @@ struct GameView: View {
             } else if let server, let url = server.playURL(for: entry) {
                 GameWebView(url: url, controlGeneration: controlGeneration,
                             controlAction: controlAction, delayedTapEnabled: delayedTapEnabled,
+                            nativePayload: $nativePayload,
                             onStatus: { message in
                     LaunchDiagnostics.log("网页状态：" + message)
                 }, onError: { message in
@@ -903,6 +914,15 @@ struct GameView: View {
                                                   GridItem(.flexible(), spacing: 4)], spacing: 3) {
                                 gameTool("keyboard", "输入键盘") {
                                     sendControl("toggleKeyboard")
+                                }
+                                if cloudMode {
+                                    gameTool("text.cursor", "原生输入") {
+                                        nativeText = ""
+                                        nativePassword = false
+                                        nativeSubmit = false
+                                        collapseToolMenu()
+                                        showingNativeInput = true
+                                    }
                                 }
                                 gameTool("cursorarrow", virtualMouseEnabled ? "关闭精准鼠标" : "精准鼠标") {
                                     virtualMouseEnabled.toggle()
@@ -987,6 +1007,43 @@ struct GameView: View {
         .ignoresSafeArea()
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
+        .sheet(isPresented: $showingNativeInput, onDismiss: {
+            if nativeSubmit && !nativeText.isEmpty {
+                nativePayload = NativeGameInput(text: nativeText)
+            }
+            nativeText = ""
+            nativeSubmit = false
+            nativePassword = false
+        }) {
+            NavigationStack {
+                Form {
+                    Text("先在游戏中点选账号或密码框，再使用此处输入。发送后请检查游戏里的内容；如未生效，可使用原输入键盘。")
+                        .font(.footnote)
+                    Toggle("密码输入（隐藏字符）", isOn: $nativePassword)
+                    if nativePassword {
+                        SecureField("输入密码", text: $nativeText)
+                            .textContentType(.password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        TextField("输入账号或文字", text: $nativeText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Button("发送到当前游戏输入框") {
+                        nativeSubmit = true
+                        showingNativeInput = false
+                    }
+                    .disabled(nativeText.isEmpty || nativeText.count > 128)
+                }
+                .navigationTitle("原生输入")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { nativeSubmit = false; showingNativeInput = false }
+                    }
+                }
+            }
+        }
         .confirmationDialog("清理游戏网页缓存？", isPresented: $showingCacheConfirmation,
                             titleVisibility: .visible) {
             Button("清理网页缓存并刷新游戏", role: .destructive) { clearWebCache() }
@@ -1114,11 +1171,12 @@ struct GameView: View {
     }
 }
 
-struct GameWebView: UIViewRepresentable {
+private struct GameWebView: UIViewRepresentable {
     let url: URL
     let controlGeneration: Int
     let controlAction: String
     let delayedTapEnabled: Bool
+    @Binding var nativePayload: NativeGameInput?
     let onStatus: (String) -> Void
     let onError: (String) -> Void
 
@@ -1380,6 +1438,23 @@ struct GameWebView: UIViewRepresentable {
                 if let error { LaunchDiagnostics.log("[触控辅助] 延迟点按设置异常：" + error.localizedDescription) }
             }
         }
+        if let command = nativePayload, context.coordinator.lastNativeInput != command.id {
+            context.coordinator.lastNativeInput = command.id
+            // Pass text as a structured argument, never interpolate it into JS or logs.
+            if webView.url?.host == "127.0.0.1", webView.url?.path == "/__micro/game.html" {
+                webView.callAsyncJavaScript(
+                    "return Boolean(window.ShiguangControls && window.ShiguangControls.sendNativeText(text));",
+                    arguments: ["text": command.text], in: nil, contentWorld: .page
+                ) { result in
+                    if case .failure = result {
+                        LaunchDiagnostics.log("[原生输入] 转发失败（内容不记录）")
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                if nativePayload?.id == command.id { nativePayload = nil }
+            }
+        }
         guard context.coordinator.lastControlGeneration != controlGeneration else { return }
         context.coordinator.lastControlGeneration = controlGeneration
         let allowed = ["toggleKeyboard", "enableMouse", "disableMouse",
@@ -1403,6 +1478,7 @@ struct GameWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var lastControlGeneration = 0
+        var lastNativeInput: UUID?
         var lastDelayedTapEnabled = false
         private var navigationCount = 0
         let onStatus: (String) -> Void
