@@ -796,21 +796,40 @@ final class LauncherModel: ObservableObject {
         }
     }
 
+    func refreshMobilePatchMode() {
+        patchSummary = MobilePatchManager.activeSummary
+        patchStatus = RuntimeServerSettings.isCloudMode
+            ? "JEER 云端补丁独立保存；仅支持资源文件，不覆盖旧版或 JEER 核心。"
+            : "可导入或撤销手机适配补丁，不修改原美化包。"
+    }
+
+    var canImportMobilePatch: Bool {
+        !patchBusy && !isImporting && !isClearing && !deltaBusy && !resourceUpdateBusy &&
+            (RuntimeServerSettings.isCloudMode || (isInstalledValidated && gameRoot != nil))
+    }
+
     func importMobilePatch(_ url: URL) {
-        guard !patchBusy && !isImporting && !isClearing && !deltaBusy else { return }
-        guard isInstalledValidated, let installedGameRoot = gameRoot else {
-            patchError = "请先导入并验证完整的 .srom 游戏资源，再安装手机补丁。"
+        guard canImportMobilePatch else {
+            patchError = "当前无法导入补丁；请结束其他资源操作，或在本地模式先验证完整资源包。"
             return
         }
+        let cloud = RuntimeServerSettings.isCloudMode
+        let installedGameRoot: URL
+        if cloud {
+            installedGameRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("JEERCloudEmptyRoot", isDirectory: true)
+        } else if let root = gameRoot {
+            installedGameRoot = root
+        } else { return }
         patchBusy = true
         patchStatus = "正在检查补丁清单并校验 ZIP CRC32…"
         patchError = nil
-        let revision = resourceRevision
+        let revision = cloud ? nil : resourceRevision
         let scoped = url.startAccessingSecurityScopedResource()
         Task.detached(priority: .userInitiated) {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
-                let result = try MobilePatchManager.install(url, currentRevision: revision, gameRoot: installedGameRoot)
+                let result = try MobilePatchManager.install(url, currentRevision: revision, gameRoot: installedGameRoot, cloudMode: cloud)
                 await MainActor.run {
                     self.patchSummary = result
                     self.patchStatus = "补丁已启用；退出并重新进入游戏后生效。"
@@ -832,9 +851,10 @@ final class LauncherModel: ObservableObject {
         guard !patchBusy && !isImporting && !isClearing && !deltaBusy else { return }
         patchBusy = true
         patchStatus = "正在撤销补丁…"
+        let cloud = RuntimeServerSettings.isCloudMode
         Task.detached(priority: .userInitiated) {
             do {
-                try MobilePatchManager.clear()
+                try MobilePatchManager.clear(cloudMode: cloud)
                 await MainActor.run {
                     self.patchSummary = MobilePatchManager.activeSummary
                     self.patchStatus = "补丁已撤销；重新进入游戏将使用原始资源。"
@@ -1184,12 +1204,13 @@ enum MobilePatchError: LocalizedError {
 }
 
 enum MobilePatchManager {
-    private static var folder: URL {
+    private static func folder(cloudMode: Bool) -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MobilePatch", isDirectory: true)
+            .appendingPathComponent(cloudMode ? "JEERMobilePatch" : "MobilePatch", isDirectory: true)
     }
-    private static var active: URL { folder.appendingPathComponent("active", isDirectory: true) }
-    private static var backup: URL { folder.appendingPathComponent("previous", isDirectory: true) }
+    private static func active(cloudMode: Bool) -> URL {
+        folder(cloudMode: cloudMode).appendingPathComponent("active", isDirectory: true)
+    }
 
     private static func manifest(in root: URL) -> MobilePatchManifest? {
         let url = root.appendingPathComponent("mobile-patch.json")
@@ -1199,8 +1220,10 @@ enum MobilePatchManager {
         return try? JSONDecoder().decode(MobilePatchManifest.self, from: data)
     }
 
-    static var activeSummary: String {
-        guard let m = manifest(in: active), m.format == "shiguang-mobile-patch-v1" else {
+    static var activeSummary: String { summary(cloudMode: RuntimeServerSettings.isCloudMode) }
+
+    private static func summary(cloudMode: Bool) -> String {
+        guard let m = manifest(in: active(cloudMode: cloudMode)), m.format == "shiguang-mobile-patch-v1" else {
             return "未安装手机适配补丁"
         }
         let unlockedCore = m.files.contains("dll/SGCore.swf") &&
@@ -1236,9 +1259,12 @@ enum MobilePatchManager {
         return nil
     }
 
-    static func activeRoot(currentRevision: String?, gameRoot: URL) -> URL? {
+    static func activeRoot(currentRevision: String?, gameRoot: URL, cloudMode: Bool = false) -> URL? {
+        let active = active(cloudMode: cloudMode)
         guard let m = manifest(in: active), m.format == "shiguang-mobile-patch-v1",
               !m.files.isEmpty else { return nil }
+        if cloudMode && (!m.files.allSatisfy({ $0.hasPrefix("resource/") && permitted($0) }) ||
+                         !(m.originalSHA256?.isEmpty ?? true)) { return nil }
         if let expected = m.targetRevision, !expected.isEmpty,
            expected != currentRevision { return nil }
         if let mismatch = mismatchedCore(m, gameRoot: gameRoot) {
@@ -1264,8 +1290,11 @@ enum MobilePatchManager {
         return ["swf", "png", "jpg", "jpeg", "gif", "webp", "xml", "json", "mp3"].contains(ext)
     }
 
-    static func install(_ source: URL, currentRevision: String?, gameRoot: URL) throws -> String {
+    static func install(_ source: URL, currentRevision: String?, gameRoot: URL, cloudMode: Bool = false) throws -> String {
         let fm = FileManager.default
+        let folder = folder(cloudMode: cloudMode)
+        let active = folder.appendingPathComponent("active", isDirectory: true)
+        let backup = folder.appendingPathComponent("previous", isDirectory: true)
         guard ["sgpatch", "zip"].contains(source.pathExtension.lowercased()) else {
             throw MobilePatchError.invalidFormat
         }
@@ -1334,6 +1363,10 @@ enum MobilePatchManager {
             throw MobilePatchError.incompatible(target)
         }
         guard !m.files.isEmpty else { throw MobilePatchError.noAssets }
+        if cloudMode && (!m.files.allSatisfy({ $0.hasPrefix("resource/") && permitted($0) }) ||
+                         !(m.originalSHA256?.isEmpty ?? true)) {
+            throw MobilePatchError.incompatible("JEER 云端仅支持无原文件哈希绑定的 resource/ 补丁；请使用 JEER 专用资源测试补丁")
+        }
         if let mismatch = mismatchedCore(m, gameRoot: gameRoot) {
             throw MobilePatchError.coreMismatch(mismatch)
         }
@@ -1374,11 +1407,12 @@ enum MobilePatchManager {
             LaunchDiagnostics.log("[手机补丁] 通用核心覆盖：未绑定资源修订或原核心 SHA-256；如资源包升级后异常，请撤销补丁")
         }
         LaunchDiagnostics.log("[手机补丁] 已原子启用 \(m.name) v\(m.version)，\(m.files.count) 个资源；原 Game 文件未修改")
-        return activeSummary
+        return summary(cloudMode: cloudMode)
     }
 
-    static func clear() throws {
+    static func clear(cloudMode: Bool = false) throws {
         let fm = FileManager.default
+        let active = active(cloudMode: cloudMode)
         if fm.fileExists(atPath: active.path) { try fm.removeItem(at: active) }
         LaunchDiagnostics.log("[手机补丁] 已撤销覆盖层，原 Game 资源未修改")
     }
