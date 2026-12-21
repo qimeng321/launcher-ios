@@ -652,7 +652,7 @@ struct LauncherView: View {
                         .padding(.vertical, 11)
                 }
                 .buttonStyle(.borderedProminent)
-                 .disabled(!launcher.canImportMobilePatch)
+                .disabled(!launcher.canImportMobilePatch)
                 Button {
                     showingPatchClearConfirmation = true
                 } label: {
@@ -663,7 +663,7 @@ struct LauncherView: View {
                 .buttonStyle(.bordered)
                 .disabled(launcher.patchSummary == "未安装手机适配补丁" || launcher.patchBusy)
             }
-            Text(cloudMode ? "JEER 模式无需底包，仅允许 resource/ 补丁；不兼容旧 SGCore 核心。使用 JEER 专用测试补丁，退出游戏重新进入生效。" : "支持 .sgpatch / .zip；允许 resource/ 与 dll/SGCore.swf。通用核心补丁不锁资源版本，但新版资源可能不兼容；异常时可撤销。导入后重新进入游戏生效。")
+            Text(cloudMode ? "JEER 模式无需底包；支持 resource/ 与 dll/JeerCore.swf 测试补丁。核心兼容性需实测，异常可撤销。退出游戏重新进入生效。" : "支持 .sgpatch / .zip；允许 resource/ 与 dll/SGCore.swf。通用核心补丁不锁资源版本，但新版资源可能不兼容；异常时可撤销。导入后重新进入游戏生效。")
                 .font(.system(size: 11))
                 .foregroundStyle(subtleInk)
                 .fixedSize(horizontal: false, vertical: true)
