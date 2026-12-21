@@ -156,6 +156,8 @@ struct LauncherView: View {
     @State private var showingDeltaLocalFiles = false
     @State private var showingPatchClearConfirmation = false
     @State private var showingGame = false
+    @AppStorage(RuntimeServerSettings.cloudModeKey) private var cloudMode = false
+    private var canLaunch: Bool { cloudMode ? RuntimeServerSettings.cloudReady && !launcher.isImporting && !launcher.isClearing && !launcher.deltaBusy : launcher.canStartGame }
     @AppStorage(GameQualityPreset.defaultsKey) private var qualityPreset = GameQualityPreset.saving.rawValue
     @AppStorage(GameFrameCapPreset.defaultsKey) private var frameCapPreset = GameFrameCapPreset.fps30.rawValue
     @AppStorage("independent.compatibilityMode103") private var compatibilityMode = false
@@ -189,6 +191,13 @@ struct LauncherView: View {
                         qualityPicker
                         frameCapPicker
                         compatibilityPicker
+                        Toggle("JEER 云端模式（免导入）", isOn: $cloudMode)
+                            .padding(12)
+                            .background(.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+                        if cloudMode {
+                            Text("使用设置中的登录服与资源服；游戏端口 28610。资源按需下载，原美化包保留。首次连接可能较慢。")
+                                .font(.system(size: 12)).foregroundStyle(subtleInk)
+                        }
                         Button { showingServerSettings = true } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: "server.rack")
@@ -238,7 +247,7 @@ struct LauncherView: View {
                             VStack(spacing: 12) { importButton; clearButton }
                         }
                         Button {
-                            if launcher.canStartGame && !launcher.resourceUpdateBusy { showingGame = true }
+                            if canLaunch && !launcher.resourceUpdateBusy { showingGame = true }
                         } label: {
                             Label("进入游戏", systemImage: "play.fill")
                                 .font(.system(size: 19, weight: .bold))
@@ -250,9 +259,9 @@ struct LauncherView: View {
                                                    startPoint: .leading, endPoint: .trailing),
                                     in: RoundedRectangle(cornerRadius: 17, style: .continuous)
                                 )
-                                .opacity(launcher.canStartGame && !launcher.isImporting && !launcher.resourceUpdateBusy ? 1 : 0.46)
+                                .opacity(canLaunch && !launcher.isImporting && !launcher.resourceUpdateBusy ? 1 : 0.46)
                         }
-                        .disabled(!launcher.canStartGame || launcher.isImporting || launcher.resourceUpdateBusy)
+                        .disabled(!canLaunch || launcher.isImporting || launcher.resourceUpdateBusy)
                         .buttonStyle(.plain)
                     }
                     .padding(.top, 19)
@@ -544,7 +553,11 @@ struct LauncherView: View {
             launcher.refreshResourceCheck()
         }
         .fullScreenCover(isPresented: $showingGame) {
-            if let root = launcher.gameRoot {
+            if cloudMode {
+                let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("JEERCloudEmptyRoot", isDirectory: true)
+                GameView(root: root, entry: "Client.swf", cloudMode: true) { showingGame = false }
+            } else if let root = launcher.gameRoot {
                 GameView(root: root, entry: launcher.selectedEntry) { showingGame = false }
             }
         }
@@ -817,6 +830,7 @@ struct LauncherView: View {
 struct GameView: View {
     let root: URL
     let entry: String
+    var cloudMode: Bool = false
     let close: () -> Void
     @State private var server: GameServer?
     @State private var errorText: String?
@@ -983,20 +997,23 @@ struct GameView: View {
         .task {
             LaunchDiagnostics.log("进入游戏：\(entry)")
             do {
+                if cloudMode {
+                    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                }
                 let actualSWF = root.appendingPathComponent(entry)
-                guard FileManager.default.fileExists(atPath: actualSWF.path) else {
+                guard cloudMode || FileManager.default.fileExists(atPath: actualSWF.path) else {
                     errorText = "已安装目录中没有找到游戏入口：\(entry)。请返回首页查看资源检查，再提供 diagnostics.txt。"
                     LaunchDiagnostics.log("游戏启动前检查失败：\(actualSWF.path) 不存在")
                     return
                 }
                 let entryFolder = (entry as NSString).deletingLastPathComponent
                 let candidate = root.appendingPathComponent(entryFolder, isDirectory: true)
-                let packagedWebApp = FileManager.default.fileExists(
+                let packagedWebApp = cloudMode || FileManager.default.fileExists(
                     atPath: candidate.appendingPathComponent("index.html").path
                 )
                 LaunchDiagnostics.log("网页根目录：\(packagedWebApp ? candidate.path : root.path)；原网页模式：\(packagedWebApp)")
                 let service = try GameServer(root: packagedWebApp ? candidate : root,
-                                             packagedWebApp: packagedWebApp)
+                                             packagedWebApp: packagedWebApp, cloudMode: cloudMode)
                 for _ in 0..<100 {
                     if let reason = service.startError ?? service.bridgeError {
                         errorText = reason
