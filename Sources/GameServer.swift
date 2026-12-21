@@ -123,6 +123,7 @@ final class GameServer {
     var startError: String? { queue.sync { failureMessage } }
     var bridgeError: String? { bridge?.failureDescription }
     private let packagedWebApp: Bool
+    private let cloudMode: Bool
     private let compatibilityModeEnabled: Bool
     private let battleHTTPCacheEnabled: Bool
     private var tracedRequestCount = 0
@@ -220,14 +221,15 @@ final class GameServer {
     private let bridge: GameSocketBridge?
     private let hotUpdater: ResourceHotUpdater?
 
-    init(root: URL, packagedWebApp: Bool = false) throws {
+    init(root: URL, packagedWebApp: Bool = false, cloudMode: Bool = false) throws {
         self.root = root.resolvingSymlinksInPath()
         BattleLoadTrace.shared.reset()
         self.packagedWebApp = packagedWebApp
+        self.cloudMode = cloudMode
         // 1.2 beta: snapshot patch overlay for this game session only.
         // Do NOT alter the original Application Support/Game files.
         let installedRevision = LaunchDiagnostics.coreRevision(root: self.root, entry: "Client.swf")
-        self.mobilePatchRoot = packagedWebApp
+        self.mobilePatchRoot = packagedWebApp && !cloudMode
             ? MobilePatchManager.activeRoot(currentRevision: installedRevision, gameRoot: self.root)
             : nil
         if let patch = self.mobilePatchRoot {
@@ -241,7 +243,7 @@ final class GameServer {
         self.battleHTTPCacheEnabled = true // Test C only: existing bounded battle SWF HTTP cache
         LaunchDiagnostics.log("[实验C] 原版1.09 + Ruffle Nightly 2026-11-13；战斗资源HTTP缓存=开启（精灵/技能，≤2.5MB）；其余网络及GPU配置不变")
         self.bridge = packagedWebApp ? try GameSocketBridge.shared() : nil
-        self.hotUpdater = packagedWebApp ? ResourceHotUpdater(gameRoot: self.root, revision: installedRevision) : nil
+        self.hotUpdater = packagedWebApp ? ResourceHotUpdater(gameRoot: self.root, revision: cloudMode ? "jeer-cloud" : installedRevision, cloudMode: cloudMode) : nil
         if let resourceURL = RuntimeServerSettings.resourceBaseURL {
             LaunchDiagnostics.log("[底包热更新] 已启用本机按需补齐：" + resourceURL.absoluteString)
         } else {
@@ -515,7 +517,7 @@ final class GameServer {
             return
         }
         guard let hotUpdater,
-              ResourceHotUpdater.isAllowedResource(relative) else {
+              hotUpdater.allowsResource(relative) else {
             serve(relative: relative, below: root, headOnly: headOnly,
                   rangeHeader: rangeHeader, connection: connection)
             return
@@ -526,8 +528,8 @@ final class GameServer {
             return
         }
         LaunchDiagnostics.log("[底包热更新] 本地缺失，开始补齐：" + relative)
-        hotUpdater.fetch(relative) { [weak self, weak connection] result in
-            guard let self, let connection else { return }
+        hotUpdater.fetch(relative) { [weak self] result in
+            guard let self else { connection.cancel(); return }
             self.queue.async {
                 switch result {
                 case .success(let file):
@@ -548,10 +550,15 @@ final class GameServer {
     /// Do not rewrite arbitrary game SWF bytes or external asset URLs.
     private func runtimeSocketMapping(_ html: String) -> String {
         let endpoint = RuntimeServerSettings.login
-        return html
+        let mapped = html
             .replacingOccurrences(of: "host:\"202.189.22.79\",port:22973,proxyUrl:\"ws://127.0.0.1:32973\"",
                                   with: "host:\"" + endpoint.host + "\",port:" + String(endpoint.port) + ",proxyUrl:\"ws://127.0.0.1:32973\"")
             .replacingOccurrences(of: "host:\"202.189.22.79\"", with: "host:\"" + endpoint.host + "\"")
+        guard cloudMode else { return mapped }
+        // JEER can advertise the real game port rather than the old virtual
+        // channel ports. Keep both routes for protocol variants.
+        let route = "{host:\"" + endpoint.host + "\",port:" + String(RuntimeServerSettings.jeerGamePort) + ",proxyUrl:\"ws://127.0.0.1:32974\"},"
+        return mapped.replacingOccurrences(of: "socketProxy:[", with: "socketProxy:[" + route)
     }
 
     /// Add Ruffle to the supplied HTML without changing files in the imported .srom.
