@@ -235,7 +235,11 @@ final class GameSocketBridge {
     }
 
     private func acceptChannel(_ webSocket: NWConnection, serverIndex: Int) {
-        guard let destination = activeChannels[serverIndex] else {
+        // For JEER the game port is known even when its server-list layout
+        // differs from the legacy 62-byte channel list.
+        let direct: (host: String, port: UInt16)? = RuntimeServerSettings.isCloudMode && serverIndex == 0
+            ? (host: Self.serverHost, port: RuntimeServerSettings.jeerGamePort) : nil
+        guard let destination = direct ?? activeChannels[serverIndex] else {
             LaunchDiagnostics.log("[1.11选服] 频道\(serverIndex + 1) 尚无服务器地址，拒绝连接")
             webSocket.cancel()
             return

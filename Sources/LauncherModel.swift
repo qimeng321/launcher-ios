@@ -762,6 +762,7 @@ final class LauncherModel: ObservableObject {
     /// Checks optional remote version manifest; game continues with the local
     /// package if the server is unavailable or no verifiable index exists.
     func checkResourceUpdates() {
+        guard !RuntimeServerSettings.isCloudMode else { return }
         guard !resourceUpdateBusy && !isImporting && !isClearing && !deltaBusy,
               isInstalledValidated, let gameRoot else { return }
         guard RuntimeServerSettings.resourceBaseURL != nil else {
