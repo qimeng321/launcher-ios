@@ -695,7 +695,7 @@ struct LauncherView: View {
         cloudCacheMessage = "正在比较服务器入口文件…"
         Task {
             do {
-                let changed = try await ResourceHotUpdater.refreshCloudBootstrap()
+                let changed = try await launcher.prepareCloudResources()
                 cloudCacheMessage = changed ? "资源已变化，旧缓存已刷新；已暂停旧补丁，请验证后重新导入。" : "入口资源检查通过。其他资源按需下载。"
                 launcher.refreshMobilePatchMode()
                 cloudChecking = false
