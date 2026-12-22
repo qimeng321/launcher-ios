@@ -85,8 +85,11 @@ final class ResourceHotUpdater {
 
     static func clearCurrentCloudCache() throws {
         let root = try cloudCacheLocation()
-        if FileManager.default.fileExists(atPath: root.path) {
-            try FileManager.default.removeItem(at: root)
+        // Preserve the small bootstrap comparison snapshot so a manual
+        // cache clear cannot hide a later server revision change.
+        let lazy = root.appendingPathComponent("lazy", isDirectory: true)
+        if FileManager.default.fileExists(atPath: lazy.path) {
+            try FileManager.default.removeItem(at: lazy)
         }
     }
 
@@ -159,7 +162,7 @@ final class ResourceHotUpdater {
         }
         if changed {
             RuntimeServerSettings.cloudPatchSuspended = true
-            try clearCurrentCloudCache()
+            if fm.fileExists(atPath: root.path) { try fm.removeItem(at: root) }
         }
         for (relative, data) in files {
             for base in [snapshot, lazy] {
