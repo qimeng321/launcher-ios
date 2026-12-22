@@ -44,19 +44,7 @@ final class ResourceHotUpdater {
         guard let endpoint = RuntimeServerSettings.resourceBaseURL else { return nil }
         self.endpoint = endpoint
         self.cloudMode = cloudMode
-        let safeRevision = (revision ?? "unknown").filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
-        let revisionFolder = safeRevision.isEmpty ? "unknown" : String(safeRevision.prefix(72))
-        let appSupport = Self.supportDirectory()
-        // Isolate different resource origins even when they advertise the
-        // same game revision. A server switch must never reuse old-host files.
-        var originFingerprint: UInt64 = 14_695_981_039_346_656_037
-        for byte in endpoint.absoluteString.utf8 {
-            originFingerprint = (originFingerprint ^ UInt64(byte)) &* 1_099_511_628_211
-        }
-        let originFolder = String(originFingerprint, radix: 16)
-        self.cacheRoot = appSupport.appendingPathComponent(Self.rootFolderName, isDirectory: true)
-            .appendingPathComponent(revisionFolder, isDirectory: true)
-            .appendingPathComponent(originFolder, isDirectory: true)
+        self.cacheRoot = Self.cacheLocation(endpoint: endpoint, revision: revision)
         // Snapshot the active version for this game session. Do not reload a
         // potentially large manifest JSON on every HTTP asset request.
         self.activatedOverlay = ResourceVersionUpdater.activeOverlay(cacheRoot: self.cacheRoot)
@@ -70,6 +58,120 @@ final class ResourceHotUpdater {
         configuration.httpCookieStorage = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.session = URLSession(configuration: configuration)
+    }
+
+    private static func cacheLocation(endpoint: URL, revision: String?) -> URL {
+        let safeRevision = (revision ?? "unknown").filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+        let revisionFolder = safeRevision.isEmpty ? "unknown" : String(safeRevision.prefix(72))
+        let appSupport = Self.supportDirectory()
+        // Isolate different resource origins even when they advertise the
+        // same game revision. A server switch must never reuse old-host files.
+        var originFingerprint: UInt64 = 14_695_981_039_346_656_037
+        for byte in endpoint.absoluteString.utf8 {
+            originFingerprint = (originFingerprint ^ UInt64(byte)) &* 1_099_511_628_211
+        }
+        let originFolder = String(originFingerprint, radix: 16)
+        return appSupport.appendingPathComponent(Self.rootFolderName, isDirectory: true)
+            .appendingPathComponent(revisionFolder, isDirectory: true)
+            .appendingPathComponent(originFolder, isDirectory: true)
+    }
+
+    private static func cloudCacheLocation() throws -> URL {
+        guard let endpoint = RuntimeServerSettings.resourceBaseURL, RuntimeServerSettings.isCloudMode else {
+            throw DownloadFailure.noResourceServer
+        }
+        return cacheLocation(endpoint: endpoint, revision: RuntimeServerSettings.cloudScope)
+    }
+
+    static func clearCurrentCloudCache() throws {
+        let root = try cloudCacheLocation()
+        // Preserve the small bootstrap comparison snapshot so a manual
+        // cache clear cannot hide a later server revision change.
+        let lazy = root.appendingPathComponent("lazy", isDirectory: true)
+        if FileManager.default.fileExists(atPath: lazy.path) {
+            try FileManager.default.removeItem(at: lazy)
+        }
+    }
+
+    static func currentCloudCacheBytes() -> Int64 {
+        guard let root = try? cloudCacheLocation(),
+              let iterator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in iterator {
+            if let v = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]), v.isRegularFile == true {
+                total += Int64(v.fileSize ?? 0)
+            }
+        }
+        return total
+    }
+
+    // Probe real bootstrap bytes, not only version strings. No claim that
+    // unchanged bootstrap files prove all remote assets are unchanged.
+    static func refreshCloudBootstrap() async throws -> Bool {
+        guard let endpoint = RuntimeServerSettings.resourceBaseURL else { throw DownloadFailure.noResourceServer }
+        let root = try cloudCacheLocation()
+        let scope = RuntimeServerSettings.cloudScope
+        let fm = FileManager.default
+        let snapshot = root.appendingPathComponent("bootstrap", isDirectory: true)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 45
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let paths = ["base.version", "core.version", "version.swf", "Client.swf", "login/Login.swf", "config/dll.xml"]
+        var files: [String: Data] = [:]
+        for relative in paths {
+            var url = endpoint
+            for part in relative.split(separator: "/") { url.appendPathComponent(String(part)) }
+            var request = URLRequest(url: url)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (temporary, response) = try await session.download(for: request)
+            defer { try? fm.removeItem(at: temporary) }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.url?.host?.lowercased() == endpoint.host?.lowercased() else { throw DownloadFailure.invalidResponse }
+            let size = (try fm.attributesOfItem(atPath: temporary.path)[.size] as? NSNumber)?.int64Value ?? 0
+            guard size > 0 else { throw DownloadFailure.invalidAsset }
+            guard size <= 20 * 1_048_576 else { throw DownloadFailure.tooLarge }
+            let bytes = try Data(contentsOf: temporary)
+            if relative.hasSuffix(".swf") && relative != "version.swf" {
+                guard ["FWS", "CWS", "ZWS"].contains(String(data: bytes.prefix(3), encoding: .ascii) ?? "") else { throw DownloadFailure.invalidAsset }
+            }
+            if relative == "version.swf" {
+                let b = Array(bytes.prefix(6))
+                guard b.count == 6, Int(b[4]) * 256 + Int(b[5]) <= 2048,
+                      6 + (Int(b[4]) * 256 + Int(b[5])) * 24 <= bytes.count,
+                      !["<ht", "<!D", "<?x", "<HT"].contains(String(data: bytes.prefix(3), encoding: .ascii) ?? "") else { throw DownloadFailure.invalidAsset }
+            }
+            if relative.hasSuffix(".version") {
+                guard bytes.count <= 128, let version = String(data: bytes, encoding: .utf8),
+                      !version.contains("<"), !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DownloadFailure.invalidAsset }
+            }
+            if relative == "config/dll.xml" {
+                guard let xml = String(data: bytes, encoding: .utf8), !xml.lowercased().contains("<html"), xml.contains("<") else { throw DownloadFailure.invalidAsset }
+            }
+            files[relative] = bytes
+        }
+        guard scope == RuntimeServerSettings.cloudScope, RuntimeServerSettings.isCloudMode else { throw DownloadFailure.invalidResponse }
+        let lazy = root.appendingPathComponent("lazy/pre-manifest", isDirectory: true)
+        let changed = files.contains { relative, data in
+            let previous = (try? Data(contentsOf: snapshot.appendingPathComponent(relative))) ??
+                (try? Data(contentsOf: lazy.appendingPathComponent(relative)))
+            return previous.map { $0 != data } ?? false
+        }
+        if changed {
+            RuntimeServerSettings.cloudPatchSuspended = true
+            if fm.fileExists(atPath: root.path) { try fm.removeItem(at: root) }
+        }
+        for (relative, data) in files {
+            for base in [snapshot, lazy] {
+                let file = base.appendingPathComponent(relative)
+                try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: file, options: .atomic)
+            }
+        }
+        return changed
     }
 
     static func clearAllCachedResources() throws {
@@ -155,7 +257,8 @@ final class ResourceHotUpdater {
                 guard let temporary else { throw DownloadFailure.invalidResponse }
                 let attrs = try FileManager.default.attributesOfItem(atPath: temporary.path)
                 let n = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-                guard n > 0, n <= Self.maxAssetBytes else { throw DownloadFailure.tooLarge }
+                guard n > 0 else { throw DownloadFailure.invalidAsset }
+                guard n <= Self.maxAssetBytes else { throw DownloadFailure.tooLarge }
                 if relative.lowercased().hasSuffix(".swf") {
                     let handle = try FileHandle(forReadingFrom: temporary)
                     let sample = try handle.read(upToCount: 6) ?? Data()

@@ -243,7 +243,7 @@ final class GameServer {
         self.battleHTTPCacheEnabled = true // Test C only: existing bounded battle SWF HTTP cache
         LaunchDiagnostics.log("[实验C] 原版1.09 + Ruffle Nightly 2026-11-13；战斗资源HTTP缓存=开启（精灵/技能，≤2.5MB）；其余网络及GPU配置不变")
         self.bridge = packagedWebApp ? try GameSocketBridge.shared() : nil
-        self.hotUpdater = packagedWebApp ? ResourceHotUpdater(gameRoot: self.root, revision: cloudMode ? "jeer-cloud" : installedRevision, cloudMode: cloudMode) : nil
+        self.hotUpdater = packagedWebApp ? ResourceHotUpdater(gameRoot: self.root, revision: cloudMode ? RuntimeServerSettings.cloudScope : installedRevision, cloudMode: cloudMode) : nil
         if let resourceURL = RuntimeServerSettings.resourceBaseURL {
             LaunchDiagnostics.log("[底包热更新] 已启用本机按需补齐：" + resourceURL.absoluteString)
         } else {

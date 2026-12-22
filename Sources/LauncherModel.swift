@@ -796,6 +796,15 @@ final class LauncherModel: ObservableObject {
         }
     }
 
+    func prepareCloudResources() async throws -> Bool {
+        guard !resourceUpdateBusy, !patchBusy, !isImporting, !isClearing, !deltaBusy else {
+            throw ResourceHotUpdater.DownloadFailure.invalidResponse
+        }
+        resourceUpdateBusy = true
+        defer { resourceUpdateBusy = false }
+        return try await ResourceHotUpdater.refreshCloudBootstrap()
+    }
+
     func refreshMobilePatchMode() {
         patchSummary = MobilePatchManager.activeSummary
         patchStatus = RuntimeServerSettings.isCloudMode
@@ -818,6 +827,7 @@ final class LauncherModel: ObservableObject {
         if cloud {
             installedGameRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("JEERCloudEmptyRoot", isDirectory: true)
+                .appendingPathComponent(RuntimeServerSettings.cloudScope, isDirectory: true)
         } else if let root = gameRoot {
             installedGameRoot = root
         } else { return }
@@ -829,9 +839,10 @@ final class LauncherModel: ObservableObject {
         Task.detached(priority: .userInitiated) {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
-                let result = try MobilePatchManager.install(url, currentRevision: revision, gameRoot: installedGameRoot, cloudMode: cloud)
+                _ = try MobilePatchManager.install(url, currentRevision: revision, gameRoot: installedGameRoot, cloudMode: cloud)
                 await MainActor.run {
-                    self.patchSummary = result
+                    if cloud { RuntimeServerSettings.cloudPatchSuspended = false }
+                    self.patchSummary = MobilePatchManager.activeSummary
                     self.patchStatus = "补丁已启用；退出并重新进入游戏后生效。"
                     self.patchBusy = false
                 }
@@ -848,7 +859,7 @@ final class LauncherModel: ObservableObject {
     }
 
     func clearMobilePatch() {
-        guard !patchBusy && !isImporting && !isClearing && !deltaBusy else { return }
+        guard !patchBusy && !isImporting && !isClearing && !deltaBusy && !resourceUpdateBusy else { return }
         patchBusy = true
         patchStatus = "正在撤销补丁…"
         let cloud = RuntimeServerSettings.isCloudMode
@@ -1206,7 +1217,7 @@ enum MobilePatchError: LocalizedError {
 enum MobilePatchManager {
     private static func folder(cloudMode: Bool) -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(cloudMode ? "JEERMobilePatch" : "MobilePatch", isDirectory: true)
+            .appendingPathComponent(cloudMode ? "JEERMobilePatch-" + RuntimeServerSettings.cloudScope : "MobilePatch", isDirectory: true)
     }
     private static func active(cloudMode: Bool) -> URL {
         folder(cloudMode: cloudMode).appendingPathComponent("active", isDirectory: true)
@@ -1228,7 +1239,7 @@ enum MobilePatchManager {
         }
         let unlockedCore = m.files.contains(cloudMode ? "dll/JeerCore.swf" : "dll/SGCore.swf") &&
             (m.targetRevision == nil || m.targetRevision == "") && m.originalSHA256 == nil
-        return "\(m.name) · v\(m.version) · 覆盖 \(m.files.count) 个资源" +
+        return (cloudMode && RuntimeServerSettings.cloudPatchSuspended ? "已暂停（资源已变化，请重新验证后导入） · " : "") + "\(m.name) · v\(m.version) · 覆盖 \(m.files.count) 个资源" +
             (unlockedCore ? " · 跨版本核心补丁（需自行验证兼容性）" : "")
     }
 
@@ -1260,6 +1271,7 @@ enum MobilePatchManager {
     }
 
     static func activeRoot(currentRevision: String?, gameRoot: URL, cloudMode: Bool = false) -> URL? {
+        if cloudMode && RuntimeServerSettings.cloudPatchSuspended { return nil }
         let active = Self.active(cloudMode: cloudMode)
         guard let m = manifest(in: active), m.format == "shiguang-mobile-patch-v1",
               !m.files.isEmpty else { return nil }
