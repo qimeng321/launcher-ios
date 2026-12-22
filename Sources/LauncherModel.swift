@@ -796,6 +796,15 @@ final class LauncherModel: ObservableObject {
         }
     }
 
+    func prepareCloudResources() async throws -> Bool {
+        guard !resourceUpdateBusy, !patchBusy, !isImporting, !isClearing, !deltaBusy else {
+            throw ResourceHotUpdater.DownloadFailure.invalidResponse
+        }
+        resourceUpdateBusy = true
+        defer { resourceUpdateBusy = false }
+        return try await ResourceHotUpdater.refreshCloudBootstrap()
+    }
+
     func refreshMobilePatchMode() {
         patchSummary = MobilePatchManager.activeSummary
         patchStatus = RuntimeServerSettings.isCloudMode
@@ -850,7 +859,7 @@ final class LauncherModel: ObservableObject {
     }
 
     func clearMobilePatch() {
-        guard !patchBusy && !isImporting && !isClearing && !deltaBusy else { return }
+        guard !patchBusy && !isImporting && !isClearing && !deltaBusy && !resourceUpdateBusy else { return }
         patchBusy = true
         patchStatus = "正在撤销补丁…"
         let cloud = RuntimeServerSettings.isCloudMode
