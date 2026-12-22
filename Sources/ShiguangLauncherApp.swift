@@ -157,7 +157,15 @@ struct LauncherView: View {
     @State private var showingPatchClearConfirmation = false
     @State private var showingGame = false
     @AppStorage(RuntimeServerSettings.cloudModeKey) private var cloudMode = RuntimeServerSettings.defaultCloudMode
-    private var canLaunch: Bool { !launcher.patchBusy && (cloudMode ? RuntimeServerSettings.cloudReady && !launcher.isImporting && !launcher.isClearing && !launcher.deltaBusy : launcher.canStartGame) }
+    @AppStorage(RuntimeServerSettings.cloudProfileKey) private var cloudProfile = 0
+    @AppStorage(RuntimeServerSettings.cloudConfigChangeKey) private var cloudConfigChange = 0
+    @State private var cloudChecking = false
+    @State private var cloudCacheMessage = ""
+    @State private var showCloudCacheClear = false
+    private var cloudControlsLocked: Bool {
+        cloudChecking || launcher.patchBusy || launcher.isImporting || launcher.isClearing || launcher.deltaBusy || launcher.resourceUpdateBusy
+    }
+    private var canLaunch: Bool { !cloudChecking && !launcher.patchBusy && (cloudMode ? RuntimeServerSettings.cloudReady && !launcher.isImporting && !launcher.isClearing && !launcher.deltaBusy : launcher.canStartGame) }
     @AppStorage(GameQualityPreset.defaultsKey) private var qualityPreset = GameQualityPreset.saving.rawValue
     @AppStorage(GameFrameCapPreset.defaultsKey) private var frameCapPreset = GameFrameCapPreset.fps30.rawValue
     @AppStorage("independent.compatibilityMode103") private var compatibilityMode = false
@@ -192,20 +200,36 @@ struct LauncherView: View {
                         frameCapPicker
                         compatibilityPicker
                         Toggle("JEER 云端模式（免导入）", isOn: $cloudMode)
-                            .disabled(launcher.patchBusy)
+                            .disabled(cloudControlsLocked)
                             .onChange(of: cloudMode) { _ in launcher.refreshMobilePatchMode() }
                             .padding(12)
                             .background(.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
                         if cloudMode {
-                            Text("已内置 JEER 服务器，直接点击进入游戏。无需导入资源包，首次加载自动下载所需资源。")
-                                .font(.system(size: 12)).foregroundStyle(subtleInk)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("游戏年份").font(.system(size: 14, weight: .semibold))
+                                Picker("游戏年份", selection: $cloudProfile) {
+                                    Text(RuntimeServerSettings.cloudName(0)).tag(0)
+                                    Text(RuntimeServerSettings.cloudName(1)).tag(1)
+                                }
+                                .pickerStyle(.segmented)
+                                .id(cloudConfigChange)
+                                .disabled(cloudControlsLocked)
+                                .onChange(of: cloudProfile) { _ in
+                                    launcher.refreshMobilePatchMode()
+                                    cloudCacheMessage = ""
+                                }
+                                Text(RuntimeServerSettings.cloudReady ? "不同年份分别保存资源与手机补丁；进入游戏前检查入口资源变化。" : "此年份尚未配置，请先填写独立的游戏服和资源服地址。")
+                                    .font(.system(size: 12)).foregroundStyle(subtleInk)
+                            }
+                            .padding(12)
+                            .background(.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
                         }
                         Button { showingServerSettings = true } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: "server.rack")
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text("服务器设置").font(.system(size: 15, weight: .semibold))
-                                    Text(cloudMode ? "JEER：\(RuntimeServerSettings.jeerLogin.address) · 已内置资源服" : "游戏服：\(configuredGameServer.isEmpty ? "未设置" : configuredGameServer) · 资源服：\(configuredResourceServer.isEmpty ? "未设置" : "已设置")")
+                                    Text(cloudMode ? "\(RuntimeServerSettings.cloudName(cloudProfile)) · \(RuntimeServerSettings.cloudReady ? RuntimeServerSettings.jeerLogin.address : "待配置")" : "游戏服：\(configuredGameServer.isEmpty ? "未设置" : configuredGameServer) · 资源服：\(configuredResourceServer.isEmpty ? "未设置" : "已设置")")
                                         .font(.system(size: 11)).lineLimit(2)
                                 }
                                 Spacer()
@@ -217,11 +241,35 @@ struct LauncherView: View {
                             .background(.white.opacity(0.9), in: RoundedRectangle(cornerRadius: 14))
                         }
                         .buttonStyle(.plain)
+                        .disabled(cloudControlsLocked)
                         if !cloudMode && configuredGameServer.isEmpty {
                             Text("请先在服务器设置中填写游戏服务器地址")
                                 .font(.system(size: 12))
                                 .foregroundStyle(subtleInk)
                         }
+                        if cloudMode {
+                            VStack(alignment: .leading, spacing: 9) {
+                                HStack {
+                                    Label("当前年份资源", systemImage: "internaldrive")
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Spacer()
+                                    Button("查看容量") {
+                                        cloudCacheMessage = ByteCountFormatter.string(fromByteCount: ResourceHotUpdater.currentCloudCacheBytes(), countStyle: .file)
+                                    }.font(.system(size: 12))
+                                    Button("清除缓存", role: .destructive) { showCloudCacheClear = true }
+                                        .font(.system(size: 12))
+                                }
+                                .disabled(cloudControlsLocked || !RuntimeServerSettings.cloudReady)
+                                Button(cloudChecking ? "正在检查资源…" : "立即检查更新") { prepareCloudGame(enter: false) }
+                                    .disabled(cloudControlsLocked || !RuntimeServerSettings.cloudReady)
+                                    .font(.system(size: 13, weight: .semibold))
+                                if !cloudCacheMessage.isEmpty {
+                                    Text(cloudCacheMessage).font(.system(size: 12)).foregroundStyle(subtleInk)
+                                }
+                            }
+                            .padding(12)
+                            .background(.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+                        } else {
                         HStack(spacing: 9) {
                             Image(systemName: "arrow.triangle.2.circlepath")
                             VStack(alignment: .leading, spacing: 3) {
@@ -239,6 +287,7 @@ struct LauncherView: View {
                         }
                         .padding(12)
                         .background(.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+                        }
                     }
                     .padding(.top, 23)
 
@@ -249,9 +298,11 @@ struct LauncherView: View {
                             VStack(spacing: 12) { importButton; clearButton }
                         }
                         Button {
-                            if canLaunch && !launcher.resourceUpdateBusy { showingGame = true }
+                            if canLaunch && !launcher.resourceUpdateBusy {
+                                if cloudMode { prepareCloudGame(enter: true) } else { showingGame = true }
+                            }
                         } label: {
-                            Label("进入游戏", systemImage: "play.fill")
+                            Label(cloudChecking ? "正在同步资源…" : "进入游戏", systemImage: "play.fill")
                                 .font(.system(size: 19, weight: .bold))
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 58)
@@ -475,7 +526,23 @@ struct LauncherView: View {
             .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showingServerSettings) {
-            RuntimeServerSettingsSheet(onSaved: { launcher.checkResourceUpdates() })
+            if cloudMode {
+                CloudYearSettingsSheet(slot: cloudProfile, onSaved: {
+                    launcher.refreshMobilePatchMode()
+                    cloudCacheMessage = ""
+                })
+            } else {
+                RuntimeServerSettingsSheet(onSaved: { launcher.checkResourceUpdates() })
+            }
+        }
+        .confirmationDialog("清除当前年份资源缓存？", isPresented: $showCloudCacheClear) {
+            Button("清除缓存", role: .destructive) {
+                do {
+                    try ResourceHotUpdater.clearCurrentCloudCache()
+                    cloudCacheMessage = "已清理当前年份的下载资源；补丁、配置及其他年份不受影响。"
+                } catch { cloudCacheMessage = "清理失败：\(error.localizedDescription)" }
+            }
+            Button("取消", role: .cancel) {}
         }
         .onAppear {
             if launcher.isInstalledValidated { launcher.checkResourceUpdates() }
@@ -558,6 +625,7 @@ struct LauncherView: View {
             if cloudMode {
                 let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("JEERCloudEmptyRoot", isDirectory: true)
+                    .appendingPathComponent(RuntimeServerSettings.cloudScope, isDirectory: true)
                 GameView(root: root, entry: "Client.swf", cloudMode: true) { showingGame = false }
             } else if let root = launcher.gameRoot {
                 GameView(root: root, entry: launcher.selectedEntry) { showingGame = false }
@@ -621,6 +689,24 @@ struct LauncherView: View {
         .overlay(RoundedRectangle(cornerRadius: 19).strokeBorder(blue.opacity(0.09), lineWidth: 1))
     }
 
+    private func prepareCloudGame(enter: Bool) {
+        guard !cloudControlsLocked, RuntimeServerSettings.cloudReady else { return }
+        cloudChecking = true
+        cloudCacheMessage = "正在比较服务器入口文件…"
+        Task {
+            do {
+                let changed = try await ResourceHotUpdater.refreshCloudBootstrap()
+                cloudCacheMessage = changed ? "资源已变化，旧缓存已刷新；已暂停旧补丁，请验证后重新导入。" : "入口资源检查通过。其他资源按需下载。"
+                launcher.refreshMobilePatchMode()
+                cloudChecking = false
+                if enter { showingGame = true }
+            } catch {
+                cloudCacheMessage = "资源检查失败：\(error.localizedDescription)。未进入游戏，请核对服务器后重试。"
+                cloudChecking = false
+            }
+        }
+    }
+
     private var mobilePatchPanel: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
@@ -652,7 +738,7 @@ struct LauncherView: View {
                         .padding(.vertical, 11)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!launcher.canImportMobilePatch)
+                .disabled(!launcher.canImportMobilePatch || cloudChecking)
                 Button {
                     showingPatchClearConfirmation = true
                 } label: {
@@ -1563,6 +1649,56 @@ private struct RuntimeServerSettingsSheet: View {
                     } catch { cacheMessage = "清理失败：\(error.localizedDescription)" }
                 }
                 Button("取消", role: .cancel) {}
+            }
+        }
+    }
+}
+
+
+// JEER year profiles deliberately require the actual endpoint for each year.
+// The mobile launcher cannot switch a desktop server's active year remotely.
+private struct CloudYearSettingsSheet: View {
+    let slot: Int
+    let onSaved: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var login: String
+    @State private var resource: String
+    @State private var port: String
+    @State private var errorText = ""
+    init(slot: Int, onSaved: @escaping () -> Void) {
+        self.slot = slot
+        self.onSaved = onSaved
+        _name = State(initialValue: RuntimeServerSettings.cloudName(slot))
+        _login = State(initialValue: RuntimeServerSettings.cloudLoginAddress(slot))
+        _resource = State(initialValue: RuntimeServerSettings.cloudResourceAddress(slot))
+        _port = State(initialValue: RuntimeServerSettings.cloudGamePortText(slot))
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("年份配置") {
+                    TextField("年份名称，例如 2009–2010", text: $name)
+                    TextField("登录服 IPv4:端口", text: $login)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    TextField("资源服 http://IP:端口/路径/", text: $resource)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    TextField("游戏频道端口", text: $port).keyboardType(.numberPad)
+                    Text("请使用该年份真实的服务器入口；若服务端一次只运行一个年份，需要先在电脑端切换或独立部署。App 不会远程改变服务端年份。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if !errorText.isEmpty { Text(errorText).foregroundStyle(.red) }
+            }
+            .navigationTitle("JEER 年份设置")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        if let issue = RuntimeServerSettings.saveCloud(slot: slot, name: name, loginAddress: login, resourceAddress: resource, gamePort: port) {
+                            errorText = issue
+                        } else { onSaved(); dismiss() }
+                    }
+                }
             }
         }
     }
