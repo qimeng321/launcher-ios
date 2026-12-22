@@ -19,10 +19,59 @@ enum RuntimeServerSettings {
         #endif
     }
     static let jeerHost = "1.13.195.4"
-    static let jeerLogin = LoginEndpoint(host: jeerHost, port: 22973)
-    static let jeerResourceAddress = "http://" + jeerHost + ":41520/"
-    static let jeerGamePort: UInt16 = 28610
-    static var cloudReady: Bool { isLoginConfigured && resourceBaseURL != nil }
+    static let cloudProfileKey = "independent.runtime.jeerProfile.v2"
+    static let cloudConfigChangeKey = "independent.runtime.jeerConfigChange.v2"
+    static var cloudProfile: Int { UserDefaults.standard.integer(forKey: cloudProfileKey) == 1 ? 1 : 0 }
+    private static func profileKey(_ field: String, _ slot: Int) -> String {
+        "independent.runtime.jeerProfile.\(slot).\(field).v2"
+    }
+    static func cloudName(_ slot: Int) -> String {
+        UserDefaults.standard.string(forKey: profileKey("name", slot)) ?? (slot == 0 ? "2010–2011（当前服）" : "另一个年份")
+    }
+    static func cloudLoginAddress(_ slot: Int) -> String {
+        UserDefaults.standard.string(forKey: profileKey("login", slot)) ?? (slot == 0 ? jeerHost + ":22973" : "")
+    }
+    static func cloudResourceAddress(_ slot: Int) -> String {
+        UserDefaults.standard.string(forKey: profileKey("resource", slot)) ?? (slot == 0 ? "http://" + jeerHost + ":41520/" : "")
+    }
+    static func cloudGamePortText(_ slot: Int) -> String {
+        UserDefaults.standard.string(forKey: profileKey("gamePort", slot)) ?? (slot == 0 ? "28610" : "")
+    }
+    static var jeerLogin: LoginEndpoint { parseLogin(cloudLoginAddress(cloudProfile)) ?? unconfiguredSentinel }
+    static var jeerResourceAddress: String { cloudResourceAddress(cloudProfile) }
+    static var jeerGamePort: UInt16 { UInt16(cloudGamePortText(cloudProfile)) ?? 1 }
+    static var cloudScope: String {
+        let slot = cloudProfile
+        let identity = cloudLoginAddress(slot) + "|" + cloudResourceAddress(slot) + "|" + cloudGamePortText(slot)
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in identity.utf8 { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }
+        return "jeer-year-\(slot)-" + String(hash, radix: 16)
+    }
+    static var cloudPatchSuspended: Bool {
+        get { UserDefaults.standard.bool(forKey: "independent.runtime.patchSuspended." + cloudScope) }
+        set { UserDefaults.standard.set(newValue, forKey: "independent.runtime.patchSuspended." + cloudScope) }
+    }
+    static func saveCloud(slot: Int, name: String, loginAddress: String, resourceAddress: String, gamePort: String) -> String? {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title.count <= 40 else { return "请输入年份名称（最多40字）。" }
+        guard let login = parseLogin(loginAddress) else { return "请输入有效的游戏登录服 IPv4:端口。" }
+        guard let resource = validateResourceURL(resourceAddress) else { return "请输入完整的 HTTP(S) 资源服地址。" }
+        guard let port = UInt16(gamePort.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0 else { return "请输入有效的游戏频道端口。" }
+        let other = slot == 0 ? 1 : 0
+        if let otherLogin = parseLogin(cloudLoginAddress(other)),
+           let otherResource = validateResourceURL(cloudResourceAddress(other)),
+           otherLogin == login, otherResource == resource, UInt16(cloudGamePortText(other)) == port {
+            return "两个年份不能使用完全相同的服务器配置；请先为第二年份提供独立入口。"
+        }
+        let defaults = UserDefaults.standard
+        defaults.set(title, forKey: profileKey("name", slot))
+        defaults.set(login.address, forKey: profileKey("login", slot))
+        defaults.set(resource.absoluteString, forKey: profileKey("resource", slot))
+        defaults.set(String(port), forKey: profileKey("gamePort", slot))
+        defaults.set(defaults.integer(forKey: cloudConfigChangeKey) + 1, forKey: cloudConfigChangeKey)
+        return nil
+    }
+    static var cloudReady: Bool { isLoginConfigured && resourceBaseURL != nil && jeerGamePort > 1 }
     static let loginKey = "independent.runtime.loginEndpoint.v1"
     static let resourceKey = "independent.runtime.resourceBaseURL.v1"
     // The legacy mode still rejects unset configuration.
@@ -31,7 +80,7 @@ enum RuntimeServerSettings {
     static var storedLogin: LoginEndpoint? {
         parseLogin(UserDefaults.standard.string(forKey: loginKey) ?? "")
     }
-    static var configuredLogin: LoginEndpoint? { isCloudMode ? jeerLogin : storedLogin }
+    static var configuredLogin: LoginEndpoint? { isCloudMode ? parseLogin(cloudLoginAddress(cloudProfile)) : storedLogin }
     static var isLoginConfigured: Bool { configuredLogin != nil }
     static var login: LoginEndpoint { configuredLogin ?? unconfiguredSentinel }
 
